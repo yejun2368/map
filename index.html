@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>괴화산 생물 지도</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+<style>
+body { margin:0; font-family:Arial; }
+#map { height:100vh; }
+
+#adminBtn {
+  position: fixed;
+  top: 10px;
+  right: 10px;
+  z-index: 9999;
+  background: #2e7d32;
+  color: white;
+  border: none;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#adminPanel {
+  position: fixed;
+  top: 50px;
+  right: 10px;
+  z-index: 9999;
+  background: white;
+  padding: 8px;
+  border-radius: 8px;
+  display: none;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
+
+#adminPanel button {
+  display:block;
+  margin:5px 0;
+  width:120px;
+}
+
+img {
+  width:150px;
+  border-radius:8px;
+}
+</style>
+</head>
+<body>
+
+<button id="adminBtn" onclick="enterAdmin()">관리자</button>
+
+<div id="adminPanel">
+  <button onclick="addMode()">생물 추가</button>
+  <button onclick="logoutAdmin()">종료</button>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script type="module">
+
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm";
+
+// =====================
+// 🔥 Supabase 연결 (여기 중요)
+// =====================
+const supabase = createClient(
+  "https://ywehaqnzxhggjtzyllqk.supabase.co",
+  "sb_publishable_B5luxiDBbuaZimthJJnO7Q_eps8Kq_v"
+);
+
+// =====================
+// 🔐 관리자
+// =====================
+const ADMIN_PASSWORD = "0805";
+let isAdmin = false;
+
+// =====================
+// 📦 데이터
+// =====================
+let bios = [];
+
+// =====================
+// 🗺️ 괴화산 중심
+// =====================
+const center = [36.4926, 127.2724];
+
+const bounds = L.latLngBounds(
+  [36.44, 127.20],
+  [36.56, 127.34]
+);
+
+// =====================
+// 🗺️ 지도
+// =====================
+const map = L.map('map', {
+  maxBounds: bounds,
+  maxBoundsViscosity: 1.0,
+  minZoom: 14,
+  maxZoom: 18,
+  scrollWheelZoom: true
+}).setView(center, 16);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '© OpenStreetMap'
+}).addTo(map);
+
+// =====================
+// 📥 데이터 불러오기 (친구도 여기 봄)
+// =====================
+async function loadData(){
+  const { data, error } = await supabase
+    .from("bios")
+    .select("*");
+
+  if(error){
+    console.error(error);
+    return;
+  }
+
+  bios = data;
+  refreshMap();
+}
+
+loadData();
+
+// =====================
+// 📌 마커
+// =====================
+function addMarker(item){
+
+  const marker = L.marker([item.lat, item.lng]).addTo(map);
+
+  const popup = `
+    <b>${item.name}</b><br>
+    ${item.desc ? `<p>${item.desc}</p>` : ""}
+    ${item.time ? `<small>⏰ ${item.time}</small><br>` : ""}
+    ${item.img ? `<img src="${item.img}">` : ""}
+
+    ${isAdmin ? `
+      <br>
+      <button onclick="deleteBio(${item.id})">삭제</button>
+    ` : ""}
+  `;
+
+  marker.bindPopup(popup);
+}
+
+// =====================
+// 🔐 관리자
+// =====================
+window.enterAdmin = function(){
+  const pw = prompt("관리자 비밀번호");
+
+  if(pw === ADMIN_PASSWORD){
+    isAdmin = true;
+    document.getElementById("adminPanel").style.display = "block";
+    refreshMap();
+    alert("관리자 ON");
+  } else {
+    alert("비밀번호 틀림");
+  }
+};
+
+window.logoutAdmin = function(){
+  isAdmin = false;
+  document.getElementById("adminPanel").style.display = "none";
+  refreshMap();
+};
+
+// =====================
+// 📍 생물 추가 (Supabase 저장)
+// =====================
+window.addMode = function(){
+
+  map.once('click', async function(e){
+
+    const name = prompt("생물 이름");
+    if(!name) return;
+
+    const desc = prompt("설명") || "";
+    const time = prompt("관측 시간 (예: 6월 14일 15시 30분)") || "";
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*";
+
+    fileInput.onchange = async function(ev){
+
+      const file = ev.target.files[0];
+      let imgBase64 = "";
+
+      if(file){
+        const reader = new FileReader();
+        reader.onload = async function(){
+          imgBase64 = reader.result;
+
+          await saveBio({
+            name,
+            desc,
+            time,
+            img: imgBase64,
+            lat: e.latlng.lat,
+            lng: e.latlng.lng
+          });
+
+          loadData();
+        };
+        reader.readAsDataURL(file);
+      } else {
+        await saveBio({
+          name,
+          desc,
+          time,
+          img: "",
+          lat: e.latlng.lat,
+          lng: e.latlng.lng
+        });
+
+        loadData();
+      }
+    };
+
+    fileInput.click();
+  });
+};
+
+// =====================
+// 💾 저장
+// =====================
+async function saveBio(item){
+  const { error } = await supabase
+    .from("bios")
+    .insert([item]);
+
+  if(error){
+    console.error(error);
+  }
+}
+
+// =====================
+// 🗑️ 삭제
+// =====================
+window.deleteBio = async function(id){
+
+  await supabase
+    .from("bios")
+    .delete()
+    .eq("id", id);
+
+  loadData();
+};
+
+// =====================
+// 🔄 지도 새로고침
+// =====================
+function refreshMap(){
+
+  map.eachLayer(layer => {
+    if(layer instanceof L.Marker) map.removeLayer(layer);
+  });
+
+  bios.forEach(addMarker);
+}
+
+</script>
+
+</body>
+</html>
